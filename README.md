@@ -1,41 +1,56 @@
-# AIC-Mem
+# HoloMem
 
-AIC-Mem evaluates memory systems on the same questions with a shared reader. It measures answer accuracy, the change in the gold answer's log probability relative to empty evidence (bits per question), and serving cost. The evaluation also reports incremental cost per bit and each system's Shapley share of the accuracy–gain–cost space under a fixed budget.
+HoloMem builds a language model's context from passages it retrieves from memory. AIC-Mem evaluates what that context contributes to an answer and how much it costs to serve.
 
-## Try the coverage calculation
+Both examples run offline from the repository root with Python 3.10+ and NumPy (`python -m pip install numpy`). They use invented notes and scores.
 
-From the repository root, install the offline dependencies with Python 3.10 or later.
+## HoloMem
 
-```sh
-python -m pip install -r aic_mem/requirements.txt
+[HoloMem](holomem.py) stores passages in source order. For each query, it ranks them by embedding similarity, asks a selector to choose anchors from short previews, then packs the anchors before their same-source neighbors up to the reader's token budget.
+
+This example uses a two-topic encoder, counts each character as one token, and has the selector accept the first preview. The budget fits one note.
+
+```python
+import numpy as np
+from holomem import HoloMem
+
+class TopicEncoder:
+    def encode(self, texts, normalize_embeddings=True):
+        return np.array([[1, 0] if "key" in t.lower() else [0, 1] for t in texts])
+
+class CharacterTokenizer:
+    def encode(self, text, **kwargs):
+        return list(text)
+
+    def decode(self, tokens, **kwargs):
+        return "".join(tokens)
+
+notes = [
+    {"session": "workshop", "text": "The paint is dry."},
+    {"session": "workshop", "text": "The key is in the drawer."},
+]
+memory = HoloMem(notes, TopicEncoder(), CharacterTokenizer())
+context = memory.context("Where is the key?", select=lambda prompt: '{"selected": [1]}', budget=27)
+print(context)  # - The key is in the drawer.
 ```
 
-Each row below describes one system as `[accuracy, gain, cost]`. Cost and budget must use the same units. These illustrative inputs can be run directly from the repository root.
+With a model, supply its selector response through `select` and use the reader's tokenizer. Call `memory.messages(...)` to get the system and user messages for the reader.
+
+## AIC-Mem
+
+[AIC-Mem](aic_mem/) compares systems on the same questions with a shared reader. It measures accuracy, information gain (the change in gold-answer log probability relative to empty context), and serving cost. Under a fixed budget, its Shapley calculation divides the space covered jointly by several systems among them.
+
+Each row below represents one hypothetical system. The share is reported in the same order as the input rows.
 
 ```python
 from aic_mem.reproduction.coverage_geometry import coverage_batch
 
+# Accuracy (fraction), gain (bits/question), cost (USD/question)
 systems = [[0.80, 1.20, 0.004], [0.75, 1.05, 0.002]]
-allocation, volume = coverage_batch([systems], budget=0.01)
-print(100 * allocation[0] / volume[0])
+allocation, volume = coverage_batch([systems], budget=0.010)  # USD/question
+print((100 * allocation[0] / volume[0]).round(1).tolist())  # [46.3, 53.7]
 ```
 
-## Reproduce the QuALITY evaluation
+### Reproduce the QuALITY evaluation
 
-For the archived ten-system comparison, copy `freeze.json`, `quality_per_question.csv`, `quality_reference.csv`, and `paired_reference.csv` from the reproduction archive's `HoloMem_Reproduction/reproduction/` directory into `aic_mem/reproduction/`. This source release contains the scripts only.
-
-```sh
-python aic_mem/reproduction/recompute_tables.py
-```
-
-The script checks its results against the archived reference tables and prints JSON. It uses paired resampling by article for confidence intervals. The identifier `mempool_full` denotes HoloMem in the archived records.
-
-| Additional script under `aic_mem/` | Purpose and inputs |
-| --- | --- |
-| `revision_scripts/plot_budget_sensitivity.py` | Plot coverage shares across budgets using the frozen configuration and per-question CSV. |
-| `revision_scripts/run_sensitivity_s_and_a.py` | Vary minimum accuracy, minimum gain, and serving cost using the same inputs. |
-| `reproduction/matched_diagnostics.py` | Compare gold-label support on joint errors and matched serving costs. Copy the archive's numeric records under `reproduction/major/`, `reproduction/presubmission/`, and `reproduction/review/records/` into the corresponding paths under `aic_mem/`. |
-| `revision_scripts/run_major1_open_domain_proxy_gain.py` | Estimate proxy information gain for open-ended answers using a judge model's Yes/No log probabilities. |
-| `revision_scripts/run_major2_cross_reader_robustness.py` | Compare accuracy and gain across readers using A/B/C/D log probabilities. |
-
-The two model-backed scripts additionally require `python -m pip install openai`, a JSONL input, and an OpenAI-compatible endpoint that returns the required token log probabilities. Their module docstrings describe the JSONL formats, and `--help` lists the command-line options.
+For the archived comparison, install the [offline dependencies](aic_mem/requirements.txt) and place `freeze.json`, `quality_per_question.csv`, `quality_reference.csv`, and `paired_reference.csv` from the reproduction archive in `aic_mem/reproduction/`. Run `python aic_mem/reproduction/recompute_tables.py` to check the reference tables and print the results. The [additional analyses](aic_mem/revision_scripts/) cover budget sensitivity, open-ended answers, and comparisons across readers.
